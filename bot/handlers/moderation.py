@@ -14,10 +14,10 @@ from aiogram.types import CallbackQuery, ChatPermissions, Message
 
 from .. import perms, repo, services
 from ..cmdfilter import cmd
-from ..callbacks import ModPerm, ModSet
+from ..callbacks import Aban, ModPerm, ModSet
 from ..constants import BOOL_SETTINGS, DEFAULT_PERMS, NUM_SETTINGS, PERMS, WARN_ACTIONS
 from ..fmt import esc, fmt_duration, fmt_ts, mention, parse_duration
-from ..keyboards import mod_settings_kb, perms_kb
+from ..keyboards import btn, markup, mod_settings_kb, perms_kb
 from ..utils import edit_cb, tg_error_text
 
 log = logging.getLogger(__name__)
@@ -241,6 +241,230 @@ async def cmd_warn(message: Message, command: CommandObject, bot: Bot) -> None:
 
 @router.message(cmd("unwarn", "снятьварн", "анварн"))
 async def cmd_unwarn(message: Message, command: CommandObject, bot: Bot) -> None:
+    t = await guard(message, command, bot, "warn", protect_target=False, usage="Пример: /снятьварн @ник")
+    if not t:
+        return
+    if await repo.remove_last_warn(message.chat.id, t.uid):
+        await repo.add_log(message.chat.id, actor_id(message), "unwarn", t.uid)
+        n = await repo.count_warns(message.chat.id, t.uid)
+        await message.answer(f"↩️ С {mention(t.uid, t.name)} снято последнее предупреждение (осталось {n}).")
+    else:
+        await message.reply("У пользователя нет предупреждений.")
+
+
+@router.message(cmd("warns", "варны"))
+async def cmd_warns(message: Message, command: CommandObject) -> None:
+    t = await resolve_target(message, command.args or "")
+    if t is None:
+        u = message.from_user
+        if not u:
+            return
+        t = Target(u.id, u.full_name, "")
+    s = await repo.get_chat_settings(message.chat.id)
+    rows = await repo.list_warns(message.chat.id, t.uid)
+    n = await repo.count_warns(message.chat.id, t.uid)
+    if not rows:
+        await message.answer(f"✅ У {mention(t.uid, t.name)} нет предупреждений.")
+        return
+    lines = [f"⚠️ Предупреждения {mention(t.uid, t.name)}: {n}/{s['max_warns']}\n"]
+    for w in rows:
+        lines.append(f"• {fmt_ts(w['ts'])} - {esc(w['reason'] or 'без причины')} (от {esc(w['by_name'] or 'авто')})")
+    await message.answer("\n".join(lines))
+
+
+# ───────────── модераторы ─────────────
+
+@router.message(cmd("mods", "модеры"))
+async def cmd_mods(message: Message, bot: Bot) -> None:
+    lines = ["🛡 <b>Модераторы</b>\n"]
+    try:
+        admins = await bot.get_chat_administrators(message.chat.id)
+        humans = [a for a in admins if not a.user.is_bot]
+        if humans:
+            lines.append("<b>Администраторы чата:</b>")
+            for a in humans:
+                crown = "👑 " if getattr(a.status, "value", a.status) == "creator" else ""
+                lines.append(f"• {crown}{mention(a.user.id, a.user.full_name)}")
+    except TelegramAPIError:
+        lines.append("Не удалось получить список администраторов чата.")
+    mods = await repo.list_moderators(message.chat.id)
+    lines.append("\n<b>Модераторы бота:</b>" if mods else "\nМодераторов бота нет. Назначить: /модер (ответом).")
+    for m in mods:
+        names = ", ".join(PERMS[p].split(" ", 1)[1] for p in m["perms"].split(",") if p in PERMS) or "нет прав"
+        lines.append(f"• {mention(m['user_id'], m['full_name'])} - {names}")
+    await message.answer("\n".join(lines))
+
+
+@router.message(cmd("addmod", "модер"))
+async def cmd_addmod(message: Message, command: CommandObject, bot: Bot) -> None:
+    t = await guard(message, command, bot, None, protect_target=False, usage="Пример: /модер @ник")
+    if not t:
+        return
+    if t.uid == bot.id:
+        await message.reply("Я и так на посту 🙂")
+        return
+    if await repo.add_moderator(message.chat.id, t.uid, actor_id(message)):
+        await repo.add_log(message.chat.id, actor_id(message), "mod_add", t.uid)
+        await message.answer(
+            f"➕ {mention(t.uid, t.name)} назначен модератором. Права: {', '.join(DEFAULT_PERMS)}.\n"
+            "Изменить права: /права (ответом на его сообщение)."
+        )
+    else:
+        await message.reply("Этот пользователь уже модератор.")
+
+
+@router.message(cmd("delmod", "унмодер"))
+async def cmd_delmod(message: Message, command: CommandObject, bot: Bot) -> None:
+    t = await guard(message, command, bot, None, protect_target=False, usage="Пример: /унмодер @ник")
+    if not t:
+        return
+    if await repo.remove_moderator(message.chat.id, t.uid):
+        await repo.add_log(message.chat.id, actor_id(message), "mod_del", t.uid)
+        await message.answer(f"➖ {mention(t.uid, t.name)} больше не модератор.")
+    else:
+        await message.reply("Этот пользователь не модератор бота.")
+
+
+@router.message(cmd("perms", "права"))
+async def cmd_perms(message: Message, command: CommandObject, bot: Bot) -> None:
+    t = await guard(message, command, bot, None, protect_target=False, usage="Пример: /права @ник")
+    if not t:
+        return
+    current = await repo.get_moderator(message.chat.id, t.uid)
+    if current is None:
+        await message.reply("Сначала назначьте модератора: /модер.")
+        return
+    await message.answer(f"🔧 Права модератора {mention(t.uid, t.name)}:",
+                         reply_markup=perms_kb(message.chat.id, t.uid, current))
+
+
+@router.callback_query(ModPerm.filter())
+async def cb_perm(cq: CallbackQuery, callback_data: ModPerm, bot: Bot) -> None:
+    chat, uid, perm = callback_data.chat, callback_data.uid, callback_data.perm
+    if not await perms.is_chat_admin(bot, chat, cq.from_user.id):
+        await cq.answer("⛔ Только администраторы", show_alert=True)
+        return
+    current = await repo.get_moderator(chat, uid)
+    if current is None or perm not in PERMS:
+        await cq.answer("Модератор не найден", show_alert=True)
+        return
+    current.symmetric_difference_update({perm})
+    await repo.set_mod_perms(chat, uid, current)
+    await repo.add_log(chat, cq.from_user.id, "perms", uid, ",".join(sorted(current)) or "нет прав")
+    await edit_cb(cq, getattr(cq.message, "html_text", None) or "🔧 Права модератора:", perms_kb(chat, uid, current))
+    await cq.answer("Сохранено")
+
+
+# ───────────── журнал и настройки ─────────────
+
+@router.message(cmd("log", "журнал"))
+async def cmd_log(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not await has_right(bot, message, None):
+        if command.prefix != "":
+            await message.reply("⛔ Журнал доступен администраторам.")
+        return
+    rows = await repo.get_logs(message.chat.id, 15)
+    if not rows:
+        await message.answer("📜 Журнал пуст.")
+        return
+    await message.answer("📜 <b>Последние действия</b>\n\n" + "\n".join(services.log_line(r) for r in rows))
+
+
+@router.message(cmd("settings", "настройки"))
+async def cmd_settings(message: Message, command: CommandObject, bot: Bot) -> None:
+    if not await has_right(bot, message, None):
+        if command.prefix != "":
+            await message.reply("⛔ Настройки доступны администраторам.")
+        return
+    s = await repo.get_chat_settings(message.chat.id)
+    await message.answer(services.settings_text(s, message.chat.id, message.chat.title or ""),
+                         reply_markup=mod_settings_kb(message.chat.id, s))
+
+
+@router.callback_query(ModSet.filter())
+async def cb_modset(cq: CallbackQuery, callback_data: ModSet, bot: Bot) -> None:
+    chat, key, d = callback_data.chat, callback_data.key, callback_data.d
+    if chat == 0:
+        allowed = await repo.is_admin(cq.from_user.id)
+    else:
+        allowed = await perms.is_chat_admin(bot, chat, cq.from_user.id)
+    if not allowed:
+        await cq.answer("⛔ Нет доступа", show_alert=True)
+        return
+    s = await repo.get_chat_settings(chat)
+    if key in BOOL_SETTINGS:
+        await repo.set_chat_setting(chat, key, 0 if s[key] else 1)
+    elif key == "warn_action":
+        order = list(WARN_ACTIONS)
+        await repo.set_chat_setting(chat, key, order[(order.index(s[key]) + 1) % len(order)])
+    elif key in NUM_SETTINGS:
+        if d == 0:
+            await cq.answer("Меняйте кнопками ➖ / ➕")
+            return
+        _label, mn, mx, step = NUM_SETTINGS[key]
+        new = min(max(s[key] + d * step, mn), mx)
+        if new == s[key]:
+            await cq.answer("Достигнут предел")
+            return
+        await repo.set_chat_setting(chat, key, new)
+    else:
+        await cq.answer("Неизвестная настройка", show_alert=True)
+        return
+    await repo.add_log(chat, cq.from_user.id, "settings", None, key)
+    s = await repo.get_chat_settings(chat)
+    title = (cq.message.chat.title or "") if cq.message and chat != 0 else ""
+    await edit_cb(cq, services.settings_text(s, chat, title), mod_settings_kb(chat, s))
+    await cq.answer("Сохранено")
+
+
+# ───────────── созыв участников ─────────────
+
+_callall_cd: dict = {}
+
+
+@router.message(cmd("callall", "созвать", "созыв", "все", "all", no_bare=("все", "all")))
+async def cmd_callall(message: Message, command: CommandObject, bot: Bot) -> None:
+    chat_id, aid = message.chat.id, actor_id(message)
+    if aid != 0 and not await perms.is_staff(bot, chat_id, aid):
+        if command.prefix != "":
+            await message.reply("⛔ Созывать участников могут администраторы и модераторы.")
+        return
+    now = time.monotonic()
+    last = _callall_cd.get(chat_id)
+    if last is not None and now - last < 300:
+        await message.reply(f"⏳ Созыв уже был недавно. Подождите {int(300 - (now - last)) // 60 + 1} мин.")
+        return
+    users = [u for u in await repo.recent_chat_users(chat_id, 200) if u["user_id"] != bot.id]
+    if not users:
+        await message.reply("Пока не знаю участников этого чата: бот видит только тех, кто писал при нём.")
+        return
+    _callall_cd[chat_id] = now
+    note = f"\n{esc(command.args)}" if command.args else ""
+    await message.answer(f"📢 <b>Созыв!</b>{note}\nПризываю участников: {len(users)}")
+    for i in range(0, len(users), 5):
+        chunk = users[i:i + 5]
+        try:
+            await message.answer(" ".join(mention(u["user_id"], u["full_name"] or "участник") for u in chunk))
+        except TelegramAPIError as e:
+            await api_fail(message, e)
+            break
+        await asyncio.sleep(1.2)  # не упираемся в лимиты Telegram
+    await repo.add_log(chat_id, aid, "callall", None, f"{len(users)} уч.")
+
+
+# ───────────── /абан: снять с админки и забанить ─────────────
+
+async def _can_aban(bot: Bot, chat_id: int, user_id: int) -> bool:
+    """Только владелец чата и главные админы бота."""
+    if await repo.is_admin(user_id):
+        return True
+    return await perms.tg_status(bot, chat_id, user_id) == "creator"
+
+
+@router.message(cmd("aban", "абан", bare=False))
+async def cmd_aban(message: Message, command: CommandObject, bot: Bot) -> None:
+    aid = actor_id(message)
+    essage, command: CommandObject, bot: Bot) -> None:
     t = await guard(message, command, bot, "warn", protect_target=False, usage="Пример: /снятьварн @ник")
     if not t:
         return
