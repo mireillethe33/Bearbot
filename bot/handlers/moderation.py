@@ -215,32 +215,7 @@ async def issue_warn(bot: Bot, chat_id: int, uid: int, name: str, by_id: int, re
             if action == "ban":
                 await bot.ban_chat_member(chat_id, uid)
             elif action == "kick":
-                await bot.ban_chat_member(chat_id, uid)
-                await bot.unban_chat_member(chat_id, uid, only_if_banned=True)
-            else:
-                action = "mute"
-                await bot.restrict_chat_member(
-                    chat_id, uid, permissions=ChatPermissions(can_send_messages=False),
-                    until_date=int(time.time()) + s["warn_minutes"] * 60,
-                )
-            await repo.clear_warns(chat_id, uid)
-            await repo.add_log(chat_id, by_id, action, uid, "лимит предупреждений")
-            text += f"\n🚫 Лимит предупреждений достигнут - {WARN_ACTIONS[action]}."
-        except TelegramAPIError as e:
-            text += f"\n⚠️ Не удалось применить наказание: {esc(tg_error_text(e))}"
-    return text
-
-
-@router.message(cmd("warn", "варн"))
-async def cmd_warn(message: Message, command: CommandObject, bot: Bot) -> None:
-    t = await guard(message, command, bot, "warn", usage="Пример: /варн @ник причина")
-    if not t:
-        return
-    await message.answer(await issue_warn(bot, message.chat.id, t.uid, t.name, actor_id(message), t.rest))
-
-
-@router.message(cmd("unwarn", "снятьварн", "анварн"))
-async def cmd_unwarn(message: Message, command: CommandObject, bot: Bot) -> None:
+                await bot.bd_unwarn(message: Message, command: CommandObject, bot: Bot) -> None:
     t = await guard(message, command, bot, "warn", protect_target=False, usage="Пример: /снятьварн @ник")
     if not t:
         return
