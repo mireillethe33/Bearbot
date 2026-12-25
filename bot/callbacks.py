@@ -33,6 +33,12 @@ class Fun(CallbackData, prefix="fn"):
     a: str
 
 
+class Aban(CallbackData, prefix="ab"):
+    chat: int
+    uid: int
+    ok: int = 0     # 1 - подтвердить, 0 - отмена
+
+
 class Req(CallbackData, prefix="rq"):
     a: str
     id: int = 0
