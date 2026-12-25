@@ -83,5 +83,5 @@ MAX_NEW_SUGGESTIONS = 3
 LOG_LABELS.update({
     "suggestion": "💡 Предложение", "sugg_status": "💡 Статус предложения",
     "unban_req": "🔓 Заявка на разбан", "unban_ok": "🔓 Разбан по заявке",
-    "unban_no": "🔒 Заявка отклонена", "callall": "📢 Созыв",
+    "unban_no": "🔒 Заявка отклонена", "callall": "📢 Созыв", "aban": "⛔ Абан (снят с админки и забанен)",
 })
